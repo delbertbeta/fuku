@@ -5,7 +5,7 @@ import Header from "@/components/Header";
 import Navigation from "@/components/Navigation";
 import MobileNavigation from "@/components/MobileNavigation";
 
-const publicRoutes = ["/login", "/register"];
+const publicRoutes = ["/login"];
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();

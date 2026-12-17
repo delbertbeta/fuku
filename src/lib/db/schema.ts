@@ -5,10 +5,11 @@ export function initializeSchema(db: IDatabaseAdapter): void {
 
   const schema = getSchema(dbType);
 
-  db.exec(schema).then(() => {
-    migrateCategories(db);
-    migrateCategoryToId(db, dbType);
-    migrateClothingCategoryJoin(db, dbType);
+  db.exec(schema).then(async () => {
+    await migrateUsersSsoSub(db, dbType);
+    await migrateCategories(db);
+    await migrateCategoryToId(db, dbType);
+    await migrateClothingCategoryJoin(db, dbType);
   });
 }
 
@@ -31,7 +32,8 @@ function getSchema(dbType: string): string {
     CREATE TABLE IF NOT EXISTS users (
       id ${autoIncrement} ${primaryKey},
       email VARCHAR(255) UNIQUE NOT NULL,
-      password_hash VARCHAR(255) NOT NULL,
+      sso_sub VARCHAR(255) UNIQUE,
+      password_hash VARCHAR(255) NOT NULL DEFAULT '',
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
       updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     );
@@ -106,6 +108,32 @@ function getSchema(dbType: string): string {
       INDEX idx_outfit_calendar_outfit_id (outfit_id)
     );
   `;
+}
+
+async function migrateUsersSsoSub(
+  db: IDatabaseAdapter,
+  dbType: string
+): Promise<void> {
+  const checkColumnSql =
+    dbType === "mariadb"
+      ? `SELECT column_name FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'users' AND column_name = 'sso_sub'`
+      : `SELECT name FROM pragma_table_info('users') WHERE name = 'sso_sub'`;
+
+  const columnExists = await db.query(checkColumnSql);
+  if (columnExists.length > 0) return;
+
+  try {
+    await db.exec("ALTER TABLE users ADD COLUMN sso_sub VARCHAR(255)");
+    if (dbType === "mariadb") {
+      await db.exec("CREATE UNIQUE INDEX idx_users_sso_sub ON users(sso_sub)");
+    } else {
+      await db.exec(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_sso_sub ON users(sso_sub)"
+      );
+    }
+  } catch (error) {
+    console.error("Error migrating users.sso_sub:", error);
+  }
 }
 
 async function migrateCategories(db: IDatabaseAdapter): Promise<void> {

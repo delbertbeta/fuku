@@ -1,10 +1,10 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 
-const publicRoutes = ["/login", "/register"];
+const publicRoutes = ["/login"];
 
 export function middleware(request: NextRequest) {
-  const { pathname } = request.nextUrl;
+  const { pathname, search } = request.nextUrl;
   const session = request.cookies.get("session");
 
   const isPublicRoute = publicRoutes.some((route) =>
@@ -12,14 +12,15 @@ export function middleware(request: NextRequest) {
   );
 
   if (isPublicRoute) {
-    if (session) {
-      return NextResponse.redirect(new URL("/", request.url));
-    }
     return NextResponse.next();
   }
 
   if (!session) {
-    return NextResponse.redirect(new URL("/login", request.url));
+    const loginUrl = new URL("/login", request.url);
+    if (pathname !== "/") {
+      loginUrl.searchParams.set("redirect_to", `${pathname}${search}`);
+    }
+    return NextResponse.redirect(loginUrl);
   }
 
   return NextResponse.next();

@@ -1,99 +1,54 @@
-"use client";
+import Link from "next/link";
 
-import { useState, useEffect } from "react";
-import { useRouter } from "next/navigation";
+const ERROR_MESSAGES: Record<string, string> = {
+  oidc_init_failed: "无法初始化 SSO 登录，请检查服务配置后重试。",
+  oidc_denied: "SSO 授权已取消或未返回授权码。",
+  invalid_state: "登录状态已失效，请重新尝试。",
+  oidc_failed: "SSO 登录验证失败，请稍后重试。",
+};
 
-export default function LoginPage() {
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [error, setError] = useState("");
-  const [loading, setLoading] = useState(false);
-  const [registrationAllowed, setRegistrationAllowed] = useState(true);
-  const router = useRouter();
+interface LoginPageProps {
+  searchParams: Promise<{ error?: string; redirect_to?: string }>;
+}
 
-  useEffect(() => {
-    fetch("/api/auth/registration-status")
-      .then((res) => res.json())
-      .then((data) => setRegistrationAllowed(data.allowed))
-      .catch(() => setRegistrationAllowed(true));
-  }, []);
+export default async function LoginPage({ searchParams }: LoginPageProps) {
+  const params = await searchParams;
+  const errorMessage = params.error
+    ? ERROR_MESSAGES[params.error] || "登录失败，请重试。"
+    : null;
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError("");
-    setLoading(true);
-
-    try {
-      const response = await fetch("/api/auth/login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, password }),
-      });
-
-      const data = await response.json();
-
-      if (!response.ok) {
-        setError(data.error || "登录失败");
-        return;
-      }
-
-      router.push("/");
-    } catch (err) {
-      setError("发生错误，请重试。");
-    } finally {
-      setLoading(false);
-    }
-  };
+  const loginHref = params.redirect_to
+    ? `/api/auth/login?redirect_to=${encodeURIComponent(params.redirect_to)}`
+    : "/api/auth/login";
 
   return (
-    <div className="min-h-screen flex items-center justify-center p-4">
-      <div className="w-full max-w-md">
-        <h1 className="text-2xl font-bold mb-6 text-center">登录</h1>
-        {error && <p className="text-red-500 mb-4">{error}</p>}
-        <form onSubmit={handleSubmit} className="space-y-4">
-          <div>
-            <label htmlFor="email" className="block mb-2">
-              邮箱
-            </label>
-            <input
-              id="email"
-              type="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              className="w-full p-3 border rounded-md"
-              required
-            />
-          </div>
-          <div>
-            <label htmlFor="password" className="block mb-2">
-              密码
-            </label>
-            <input
-              id="password"
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              className="w-full p-3 border rounded-md"
-              required
-            />
-          </div>
-          <button
-            type="submit"
-            disabled={loading}
-            className="w-full bg-blue-500 text-white py-3 rounded-md hover:bg-blue-600 disabled:bg-gray-400"
-          >
-            {loading ? "登录中..." : "登录"}
-          </button>
-        </form>
-        {registrationAllowed && (
-          <p className="mt-4 text-center">
-            还没有账号？{" "}
-            <a href="/register" className="text-blue-500">
-              注册
-            </a>
+    <main className="min-h-screen flex items-center justify-center bg-neutral-50 px-4">
+      <div className="w-full max-w-sm rounded-xl border border-neutral-200 bg-white p-8 shadow-sm">
+        <div className="mb-6 text-center">
+          <h1 className="text-xl font-semibold tracking-tight text-neutral-900">
+            Fuku
+          </h1>
+          <p className="mt-1.5 text-sm text-neutral-500">
+            使用统一账号继续管理衣橱与穿搭
           </p>
+        </div>
+
+        {errorMessage && (
+          <div
+            role="alert"
+            className="mb-4 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-700"
+          >
+            {errorMessage}
+          </div>
         )}
+
+        <Link
+          href={loginHref}
+          className="flex w-full items-center justify-center rounded-lg bg-neutral-900 px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-neutral-800 active:scale-[0.99]"
+        >
+          使用 SSO 登录
+        </Link>
       </div>
-    </div>
+    </main>
   );
 }

@@ -3,6 +3,7 @@ import { getDb, helpers } from "../db";
 export interface User {
   id: number;
   email: string;
+  sso_sub?: string | null;
   password_hash: string;
   created_at: string;
   updated_at: string;
@@ -10,11 +11,14 @@ export interface User {
 
 export async function createUser(
   email: string,
-  passwordHash: string
+  passwordHash = "",
+  ssoSub?: string
 ): Promise<User> {
   const db = getDb();
-  const columns = ["email", "password_hash"];
-  const values = [email, passwordHash];
+  const columns = ssoSub
+    ? ["email", "password_hash", "sso_sub"]
+    : ["email", "password_hash"];
+  const values = ssoSub ? [email, passwordHash, ssoSub] : [email, passwordHash];
 
   const user = (await helpers.insertAndGet(
     db,
@@ -49,12 +53,38 @@ async function createDefaultCategoriesForUser(userId: number): Promise<void> {
 
 export async function getUserByEmail(email: string): Promise<User | undefined> {
   const db = getDb();
-  const stmt = db.prepare("SELECT * FROM users WHERE email = ?");
+  const stmt = db.prepare("SELECT * FROM users WHERE LOWER(email) = LOWER(?)");
   return (await stmt.get([email])) as User | undefined;
+}
+
+export async function getUserBySsoSub(sub: string): Promise<User | undefined> {
+  const db = getDb();
+  const stmt = db.prepare("SELECT * FROM users WHERE sso_sub = ?");
+  return (await stmt.get([sub])) as User | undefined;
 }
 
 export async function getUserById(id: number): Promise<User | undefined> {
   const db = getDb();
   const stmt = db.prepare("SELECT * FROM users WHERE id = ?");
   return (await stmt.get([id])) as User | undefined;
+}
+
+export async function findOrCreateUserByOidc(input: {
+  sub: string;
+  email: string;
+}): Promise<User> {
+  const bySub = await getUserBySsoSub(input.sub);
+  if (bySub) return bySub;
+
+  const normalizedEmail = input.email.trim().toLowerCase();
+  const byEmail = await getUserByEmail(normalizedEmail);
+  if (byEmail) {
+    const db = getDb();
+    await db
+      .prepare("UPDATE users SET sso_sub = ? WHERE id = ?")
+      .run([input.sub, byEmail.id]);
+    return { ...byEmail, sso_sub: input.sub };
+  }
+
+  return createUser(normalizedEmail, "", input.sub);
 }

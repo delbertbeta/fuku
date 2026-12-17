@@ -7,21 +7,18 @@ export interface Session {
   created_at: string;
 }
 
+export const SESSION_DURATION_HOURS = 24 * 15;
+
 export async function createSession(
   userId: number,
-  expiresInHours = 24
+  expiresInHours = SESSION_DURATION_HOURS
 ): Promise<Session> {
   const db = getDb();
   const sessionId = generateSessionId();
   const expiresAt = new Date(Date.now() + expiresInHours * 60 * 60 * 1000);
-  const dbType = process.env.DATABASE_TYPE || "sqlite";
 
-  const dateFormat = (date: Date) => {
-    if (dbType === "mariadb") {
-      return date.toISOString().slice(0, 19).replace("T", " ");
-    }
-    return date.toISOString();
-  };
+  const dateFormat = (date: Date) =>
+    date.toISOString().slice(0, 19).replace("T", " ");
 
   const stmt = db.prepare(
     "INSERT INTO sessions (id, user_id, expires_at) VALUES (?, ?, ?)"

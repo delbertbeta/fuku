@@ -1,66 +1,60 @@
 import { NextRequest, NextResponse } from "next/server";
-import { z } from "zod";
-import { getUserByEmail } from "@/lib/auth";
-import { verifyPassword, createSession } from "@/lib/auth";
-import { cookies } from "next/headers";
+import {
+  createPkceChallenge,
+  getOidcConfig,
+  getOidcDiscovery,
+  OIDC_STATE_COOKIE_KEY,
+  randomBase64Url,
+  sanitizeRedirectTo,
+  signStatePayload,
+  STATE_MAX_AGE_SECONDS,
+} from "@/lib/auth/oidc";
 
-const loginSchema = z.object({
-  email: z.string().email("Invalid email address"),
-  password: z.string().min(1, "Password is required"),
-});
-
-export async function POST(request: NextRequest) {
+export async function GET(request: NextRequest) {
   try {
-    const body = await request.json();
+    const cfg = getOidcConfig();
+    const discovery = await getOidcDiscovery(cfg.issuer);
 
-    const result = loginSchema.safeParse(body);
-    if (!result.success) {
-      return NextResponse.json(
-        { error: result.error.errors[0].message },
-        { status: 400 }
-      );
-    }
+    const state = randomBase64Url(32);
+    const codeVerifier = randomBase64Url(32);
+    const codeChallenge = createPkceChallenge(codeVerifier);
+    const redirectTo = sanitizeRedirectTo(
+      request.nextUrl.searchParams.get("redirect_to")
+    );
 
-    const { email, password } = result.data;
+    const stateCookie = signStatePayload(
+      {
+        state,
+        codeVerifier,
+        redirectTo,
+        exp: Math.floor(Date.now() / 1000) + STATE_MAX_AGE_SECONDS,
+      },
+      cfg.sessionSecret
+    );
 
-    const user = await getUserByEmail(email);
-    if (!user) {
-      return NextResponse.json(
-        { error: "Invalid credentials" },
-        { status: 401 }
-      );
-    }
+    const authorizeUrl = new URL(discovery.authorization_endpoint);
+    authorizeUrl.searchParams.set("response_type", "code");
+    authorizeUrl.searchParams.set("client_id", cfg.clientId);
+    authorizeUrl.searchParams.set("redirect_uri", cfg.redirectUri);
+    authorizeUrl.searchParams.set("scope", "openid profile email");
+    authorizeUrl.searchParams.set("state", state);
+    authorizeUrl.searchParams.set("code_challenge", codeChallenge);
+    authorizeUrl.searchParams.set("code_challenge_method", "S256");
 
-    const isValidPassword = await verifyPassword(password, user.password_hash);
-    if (!isValidPassword) {
-      return NextResponse.json(
-        { error: "Invalid credentials" },
-        { status: 401 }
-      );
-    }
-
-    const session = await createSession(user.id);
-
-    const cookieStore = await cookies();
-    cookieStore.set("session", session.id, {
+    const response = NextResponse.redirect(authorizeUrl);
+    response.cookies.set(OIDC_STATE_COOKIE_KEY, stateCookie, {
       httpOnly: true,
       secure: process.env.NODE_ENV === "production",
       sameSite: "lax",
-      maxAge: 24 * 60 * 60,
+      maxAge: STATE_MAX_AGE_SECONDS,
       path: "/",
     });
 
-    return NextResponse.json({
-      user: {
-        id: user.id,
-        email: user.email,
-      },
-    });
+    return response;
   } catch (error) {
-    console.error("Login error:", error);
-    return NextResponse.json(
-      { error: "Internal server error" },
-      { status: 500 }
+    console.error("OIDC login error:", error);
+    return NextResponse.redirect(
+      new URL("/login?error=oidc_init_failed", request.url)
     );
   }
 }
