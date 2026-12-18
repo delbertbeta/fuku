@@ -1,3 +1,10 @@
-import { getDb } from "../src/lib/db";
+import { ensureDbReady, closeDb } from "../src/lib/db";
 
-getDb();
+ensureDbReady()
+  .then(() => {
+    closeDb();
+  })
+  .catch((err) => {
+    console.error("Failed to initialize database:", err);
+    process.exit(1);
+  });

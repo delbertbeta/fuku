@@ -1,9 +1,35 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import { useRouter } from "next/navigation";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
+import { ArrowLeft, Check, Shirt, Trash2, X } from "lucide-react";
+import { toast } from "sonner";
+import { apiFetch } from "@/lib/api";
+import { Button } from "@/components/ui/button";
+import { Input, Label, Textarea } from "@/components/ui/input";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Skeleton } from "@/components/ui/skeleton";
+import { SegmentedTabs, type TabItem } from "@/components/ui/tabs";
+import { BlurFade } from "@/components/magicui/blur-fade";
+import { cn } from "@/lib/utils";
+
+type ClothingItem = {
+  id: number;
+  name: string;
+  category?: number;
+  category_ids?: number[];
+  category_names?: string[];
+  category_name?: string | null;
+  image_path: string;
+};
 
 type Outfit = {
   id: number;
@@ -12,14 +38,9 @@ type Outfit = {
   clothing_items?: ClothingItem[];
 };
 
-type ClothingItem = {
+type Category = {
   id: number;
   name: string;
-  category: string;
-  category_names?: string[];
-  description: string | null;
-  price: number | null;
-  image_path: string;
 };
 
 export default function OutfitDetailPage() {
@@ -29,358 +50,410 @@ export default function OutfitDetailPage() {
 
   const [outfit, setOutfit] = useState<Outfit | null>(null);
   const [loading, setLoading] = useState(true);
+  const [notFound, setNotFound] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState("");
-  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [showDeleteDialog, setShowDeleteDialog] = useState(false);
 
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [selectedClothing, setSelectedClothing] = useState<number[]>([]);
-  const [clothingItems, setClothingItems] = useState<ClothingItem[]>([]);
-  const [categories, setCategories] = useState<any[]>([]);
-  const [selectedCategory, setSelectedCategory] = useState<number | null>(null);
+  const [allClothing, setAllClothing] = useState<ClothingItem[]>([]);
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [selectedCategory, setSelectedCategory] = useState<string>("all");
 
   useEffect(() => {
-    loadOutfit();
-    loadCategories();
-    loadClothingItems();
+    let active = true;
+    setLoading(true);
+    setNotFound(false);
+
+    Promise.all([
+      apiFetch(`/api/outfits/${id}`),
+      apiFetch("/api/categories"),
+      apiFetch("/api/clothing"),
+    ])
+      .then(async ([outfitRes, catRes, clothingRes]) => {
+        if (!active) return;
+
+        if (catRes.ok) {
+          const catData = await catRes.json();
+          setCategories(catData.categories || []);
+        }
+        if (clothingRes.ok) {
+          const clothingData = await clothingRes.json();
+          setAllClothing(clothingData.items || []);
+        }
+
+        if (!outfitRes.ok) {
+          if (outfitRes.status === 404) {
+            setNotFound(true);
+          } else {
+            toast.error("加载穿搭失败");
+          }
+          return;
+        }
+
+        const data = await outfitRes.json();
+        const loadedOutfit = data.outfit as Outfit;
+        setOutfit(loadedOutfit);
+        setName(loadedOutfit.name);
+        setDescription(loadedOutfit.description || "");
+        setSelectedClothing(
+          loadedOutfit.clothing_items?.map((item) => item.id) || []
+        );
+      })
+      .catch(() => {
+        if (active) toast.error("加载失败");
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
   }, [id]);
 
-  useEffect(() => {
-    loadClothingItems();
-  }, [selectedCategory]);
+  const tabItems = useMemo<TabItem[]>(() => {
+    return [
+      { id: "all", label: "全部" },
+      ...categories.map((cat) => ({ id: String(cat.id), label: cat.name })),
+    ];
+  }, [categories]);
 
-  const loadCategories = async () => {
-    try {
-      const response = await fetch("/api/categories");
-      const data = await response.json();
-      setCategories(data.categories || []);
-    } catch (err) {
-      console.error("Failed to load categories:", err);
-    }
-  };
+  const filteredClothing = useMemo(() => {
+    if (selectedCategory === "all") return allClothing;
+    const catId = Number(selectedCategory);
+    return allClothing.filter((item) => {
+      const ids =
+        item.category_ids && item.category_ids.length > 0
+          ? item.category_ids
+          : item.category
+            ? [item.category]
+            : [];
+      return ids.includes(catId);
+    });
+  }, [allClothing, selectedCategory]);
 
-  const loadClothingItems = async () => {
-    try {
-      const url = selectedCategory
-        ? `/api/clothing?category=${selectedCategory}`
-        : "/api/clothing";
-      const response = await fetch(url);
-      const data = await response.json();
-      setClothingItems(data.items || []);
-    } catch (err) {
-      console.error("Failed to load clothing items:", err);
+  // Live-synced preview derived directly from currently selectedClothing IDs
+  const liveSelectedItems = useMemo(() => {
+    const byId = new Map<number, ClothingItem>();
+    for (const item of outfit?.clothing_items ?? []) {
+      byId.set(item.id, item);
     }
-  };
+    for (const item of allClothing) {
+      byId.set(item.id, item);
+    }
+    return selectedClothing
+      .map((itemId) => byId.get(itemId))
+      .filter((item): item is ClothingItem => Boolean(item));
+  }, [allClothing, outfit, selectedClothing]);
 
-  const loadOutfit = async () => {
-    try {
-      const response = await fetch(`/api/outfits/${id}`);
-      if (!response.ok) {
-        if (response.status === 404) {
-          setError("穿搭不存在");
-        } else {
-          setError("加载失败");
-        }
-        setLoading(false);
-        return;
-      }
-      const data = await response.json();
-      const loadedOutfit = data.outfit as Outfit;
-      setOutfit(loadedOutfit);
-      setName(loadedOutfit.name);
-      setDescription(loadedOutfit.description || "");
-      setSelectedClothing(
-        loadedOutfit.clothing_items?.map((item) => item.id) || []
-      );
-    } catch (err) {
-      setError("加载失败");
-    } finally {
-      setLoading(false);
-    }
+  const toggleClothingItem = (itemId: number) => {
+    setSelectedClothing((prev) =>
+      prev.includes(itemId)
+        ? prev.filter((cid) => cid !== itemId)
+        : [...prev, itemId]
+    );
   };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) {
-      setError("名称为必填项");
+      toast.error("请输入穿搭名称");
       return;
     }
 
     setSaving(true);
-    setError("");
-
     try {
-      const response = await fetch(`/api/outfits/${id}`, {
+      const response = await apiFetch(`/api/outfits/${id}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          name,
-          description: description || null,
+          name: name.trim(),
+          description: description.trim() || null,
           clothing_ids: selectedClothing,
         }),
       });
-
+      const data = await response.json().catch(() => ({}));
       if (!response.ok) {
-        const errorData = await response.json();
-        setError(errorData.error || "保存失败");
+        toast.error(data.error || "保存失败");
         return;
       }
-
+      toast.success("已保存修改");
       router.push("/outfits");
-    } catch (err) {
-      setError("保存失败");
+    } catch {
+      toast.error("保存失败，请重试");
     } finally {
       setSaving(false);
     }
   };
 
   const handleDelete = async () => {
-    setSaving(true);
-    setError("");
-
+    setDeleting(true);
     try {
-      const response = await fetch(`/api/outfits/${id}`, {
+      const response = await apiFetch(`/api/outfits/${id}`, {
         method: "DELETE",
       });
-
+      const data = await response.json().catch(() => ({}));
       if (!response.ok) {
-        const errorData = await response.json();
-        setError(errorData.error || "删除失败");
-        setShowDeleteConfirm(false);
+        toast.error(data.error || "删除失败");
         return;
       }
-
+      toast.success("穿搭已删除");
       router.push("/outfits");
-    } catch (err) {
-      setError("删除失败");
+    } catch {
+      toast.error("删除失败，请重试");
     } finally {
-      setSaving(false);
-      setShowDeleteConfirm(false);
+      setDeleting(false);
+      setShowDeleteDialog(false);
     }
-  };
-
-  const toggleClothingItem = (itemId: number) => {
-    if (selectedClothing.includes(itemId)) {
-      setSelectedClothing(selectedClothing.filter((id) => id !== itemId));
-    } else {
-      setSelectedClothing([...selectedClothing, itemId]);
-    }
-  };
-
-  const renderCategories = (item: ClothingItem) => {
-    if (item.category_names && item.category_names.length > 0) {
-      return item.category_names.join(" · ");
-    }
-
-    return item.category || "";
   };
 
   if (loading) {
     return (
-      <div className="max-w-7xl mx-auto px-4 py-6">
-        <div className="text-center py-12">加载中...</div>
+      <div className="mx-auto max-w-3xl space-y-6">
+        <Skeleton className="h-5 w-24" />
+        <Skeleton className="h-44 w-full rounded-2xl" />
+        <Skeleton className="h-80 w-full rounded-2xl" />
       </div>
     );
   }
 
-  if (error && !outfit) {
+  if (notFound || !outfit) {
     return (
-      <div className="max-w-7xl mx-auto px-4 py-6">
+      <div className="space-y-4">
         <Link
           href="/outfits"
-          className="mb-4 text-blue-500 hover:text-blue-700 inline-block"
+          className="inline-flex items-center gap-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground"
         >
-          ← 返回
+          <ArrowLeft className="h-4 w-4" />
+          <span>返回穿搭</span>
         </Link>
-        <div className="text-center py-12 text-red-500">{error}</div>
+        <div className="rounded-2xl border border-border bg-card p-10 text-center text-sm text-muted-foreground">
+          穿搭不存在或已被删除
+        </div>
       </div>
     );
   }
 
   return (
-    <div className="max-w-7xl mx-auto px-4 py-6">
-      <Link
-        href="/outfits"
-        className="mb-4 text-blue-500 hover:text-blue-700 inline-block"
-      >
-        ← 返回
-      </Link>
-      <div className="max-w-4xl mx-auto">
-        <h2 className="text-xl font-bold mb-4">编辑穿搭</h2>
+    <BlurFade className="mx-auto max-w-3xl space-y-6">
+      <div className="flex items-center justify-between gap-4">
+        <div className="space-y-1.5">
+          <Link
+            href="/outfits"
+            className="inline-flex items-center gap-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            <span>返回穿搭</span>
+          </Link>
+          <h1 className="text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
+            编辑穿搭
+          </h1>
+        </div>
 
-        {outfit &&
-          outfit.clothing_items &&
-          outfit.clothing_items.length > 0 && (
-            <div className="mb-6">
-              <h3 className="font-medium mb-2">
-                已选服装 ({outfit.clothing_items.length})
-              </h3>
-              <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
-                {outfit.clothing_items.map((item) => (
-                  <div key={item.id} className="border rounded-md p-2">
-                    <img
-                      src={item.image_path}
-                      alt={item.name}
-                      className="w-full aspect-square object-cover rounded mb-1"
-                    />
-                    <p className="text-sm truncate">{item.name}</p>
-                    <p className="text-xs text-gray-500 truncate">
-                      {renderCategories(item)}
-                    </p>
-                  </div>
-                ))}
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() => setShowDeleteDialog(true)}
+          className="text-destructive hover:border-destructive/40 hover:bg-destructive/10 hover:text-destructive"
+        >
+          <Trash2 className="h-4 w-4" />
+          <span>删除</span>
+        </Button>
+      </div>
+
+      {/* Live-synced selected preview */}
+      <div className="space-y-3 rounded-2xl border border-border bg-card p-5 shadow-xs">
+        <div className="flex items-center justify-between">
+          <span className="text-sm font-medium text-foreground">已选服装</span>
+          <span className="text-xs text-muted-foreground tabular-nums">
+            {liveSelectedItems.length} 件
+          </span>
+        </div>
+
+        {liveSelectedItems.length === 0 ? (
+          <p className="py-4 text-center text-xs text-muted-foreground">
+            尚未选择服装，请在下方勾选
+          </p>
+        ) : (
+          <div className="grid grid-cols-3 gap-2.5 sm:grid-cols-4 md:grid-cols-5">
+            {liveSelectedItems.map((item) => (
+              <div
+                key={item.id}
+                className="group relative overflow-hidden rounded-xl border border-border bg-background"
+              >
+                <div className="aspect-square overflow-hidden bg-muted">
+                  <img
+                    src={item.image_path}
+                    alt={item.name}
+                    className="h-full w-full object-cover"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => toggleClothingItem(item.id)}
+                  aria-label={`移除 ${item.name}`}
+                  className="pressable absolute top-1.5 right-1.5 inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-full bg-background/90 text-foreground shadow-xs backdrop-blur-xs hover:bg-destructive hover:text-destructive-foreground"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+                <p className="truncate p-1.5 text-[11px] font-medium text-foreground">
+                  {item.name}
+                </p>
               </div>
-            </div>
-          )}
-
-        {error && (
-          <div className="mb-4 p-3 bg-red-100 text-red-700 rounded-md">
-            {error}
+            ))}
           </div>
         )}
+      </div>
 
-        <form onSubmit={handleSave} className="space-y-4">
-          <div>
-            <label className="block mb-2 text-sm">名称 *</label>
-            <input
+      <form onSubmit={handleSave} className="space-y-6">
+        <div className="space-y-4 rounded-2xl border border-border bg-card p-5 shadow-xs sm:p-6">
+          <div className="space-y-2">
+            <Label htmlFor="edit-outfit-name" required>
+              名称
+            </Label>
+            <Input
+              id="edit-outfit-name"
               type="text"
               value={name}
               onChange={(e) => setName(e.target.value)}
-              className="w-full p-3 border rounded-md"
-              required
               maxLength={100}
+              required
             />
           </div>
 
-          <div>
-            <label className="block mb-2 text-sm">描述</label>
-            <textarea
+          <div className="space-y-2">
+            <Label htmlFor="edit-outfit-desc">描述</Label>
+            <Textarea
+              id="edit-outfit-desc"
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              className="w-full p-3 border rounded-md"
-              rows={3}
+              rows={2}
               maxLength={500}
             />
           </div>
+        </div>
 
-          <div>
-            <label className="block mb-2 text-sm">
-              选择服装 ({selectedClothing.length}件)
-            </label>
+        <div className="space-y-4 rounded-2xl border border-border bg-card p-5 shadow-xs sm:p-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <Label>搭配单品</Label>
+            <span className="text-xs text-muted-foreground tabular-nums">
+              已选 {selectedClothing.length} 件
+            </span>
+          </div>
 
-            <div className="mb-3 flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => setSelectedCategory(null)}
-                className={`flex items-center px-3 py-1.5 rounded-md text-sm ${
-                  !selectedCategory
-                    ? "bg-blue-500 text-white"
-                    : "bg-gray-200 hover:bg-gray-300 text-gray-700"
-                }`}
-              >
-                全部
-              </button>
-              {categories.map((cat) => (
-                <button
-                  type="button"
-                  key={cat.id}
-                  onClick={() => setSelectedCategory(cat.id)}
-                  className={`flex items-center px-3 py-1.5 rounded-md text-sm ${
-                    selectedCategory === cat.id
-                      ? "bg-blue-500 text-white"
-                      : "bg-gray-200 hover:bg-gray-300 text-gray-700"
-                  }`}
-                >
-                  {cat.name}
-                </button>
-              ))}
+          {tabItems.length > 1 && (
+            <SegmentedTabs
+              items={tabItems}
+              value={selectedCategory}
+              onChange={setSelectedCategory}
+              layoutId="outfit-edit-category-tab"
+            />
+          )}
+
+          {filteredClothing.length === 0 ? (
+            <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-border py-10 text-center">
+              <Shirt className="mb-2 h-5 w-5 text-muted-foreground" />
+              <p className="text-sm text-muted-foreground">该分类下暂无服装</p>
             </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
+              {filteredClothing.map((item) => {
+                const selected = selectedClothing.includes(item.id);
+                const catText =
+                  item.category_names && item.category_names.length > 0
+                    ? item.category_names.join(" · ")
+                    : item.category_name || "";
 
-            <div className="space-y-2 max-h-64 overflow-y-auto border rounded-md p-2">
-              {clothingItems.length === 0 ? (
-                <div className="text-center py-4 text-gray-500">
-                  还没有服装项目
-                </div>
-              ) : (
-                clothingItems.map((item) => (
-                  <label
+                return (
+                  <button
                     key={item.id}
-                    className="flex items-center space-x-3 p-2 hover:bg-gray-50 rounded cursor-pointer"
+                    type="button"
+                    onClick={() => toggleClothingItem(item.id)}
+                    aria-pressed={selected}
+                    className={cn(
+                      "pressable relative flex cursor-pointer flex-col overflow-hidden rounded-xl border text-left transition-all",
+                      selected
+                        ? "border-primary ring-2 ring-primary/20"
+                        : "border-border hover:border-foreground/30"
+                    )}
                   >
-                    <input
-                      type="checkbox"
-                      checked={selectedClothing.includes(item.id)}
-                      onChange={() => toggleClothingItem(item.id)}
-                      className="w-5 h-5"
-                    />
-                    <img
-                      src={item.image_path}
-                      alt={item.name}
-                      className="w-12 h-12 object-cover rounded"
-                    />
-                    <div className="flex-1 min-w-0">
-                      <span className="block truncate">{item.name}</span>
-                      <span className="text-xs text-gray-500 truncate block">
-                        {renderCategories(item)}
+                    <div className="relative aspect-square w-full overflow-hidden bg-muted">
+                      <img
+                        src={item.image_path}
+                        alt={item.name}
+                        loading="lazy"
+                        className="h-full w-full object-cover"
+                      />
+                      <span
+                        className={cn(
+                          "absolute top-2 right-2 inline-flex h-5 w-5 items-center justify-center rounded-full border transition-colors",
+                          selected
+                            ? "border-primary bg-primary text-primary-foreground"
+                            : "border-border/80 bg-background/85 text-transparent"
+                        )}
+                      >
+                        <Check className="h-3 w-3" strokeWidth={2.5} />
                       </span>
                     </div>
-                  </label>
-                ))
-              )}
+                    <div className="p-2">
+                      <p className="truncate text-xs font-medium text-foreground">
+                        {item.name}
+                      </p>
+                      {catText && (
+                        <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
+                          {catText}
+                        </p>
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
             </div>
-          </div>
+          )}
+        </div>
 
-          <div className="flex gap-2">
-            <button
-              type="submit"
-              disabled={saving}
-              className="flex-1 bg-blue-500 text-white py-3 rounded-md hover:bg-blue-600 disabled:bg-gray-400"
-            >
-              {saving ? "保存中..." : "保存"}
-            </button>
-            <Link
-              href="/outfits"
-              className="flex-1 bg-gray-300 text-gray-700 py-3 rounded-md hover:bg-gray-400 text-center inline-block pt-3"
+        <div className="flex items-center justify-end gap-2">
+          <Button type="button" variant="outline" asChild>
+            <Link href="/outfits">取消</Link>
+          </Button>
+          <Button type="submit" loading={saving}>
+            保存修改
+          </Button>
+        </div>
+      </form>
+
+      <Dialog open={showDeleteDialog} onOpenChange={setShowDeleteDialog}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>确认删除穿搭</DialogTitle>
+            <DialogDescription>
+              确定要删除“{outfit.name}”吗？此操作无法撤销。
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setShowDeleteDialog(false)}
+              disabled={deleting}
             >
               取消
-            </Link>
-            <button
+            </Button>
+            <Button
               type="button"
-              onClick={() => setShowDeleteConfirm(true)}
-              disabled={saving}
-              className="flex-1 bg-red-500 text-white py-3 rounded-md hover:bg-red-600 disabled:bg-gray-400"
+              variant="destructive"
+              loading={deleting}
+              onClick={handleDelete}
             >
-              删除
-            </button>
-          </div>
-        </form>
-      </div>
-
-      {showDeleteConfirm && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center">
-          <div className="bg-white rounded-lg p-6 max-w-sm w-full mx-4">
-            <h3 className="text-lg font-bold mb-4">确认删除</h3>
-            <p className="mb-6">
-              确定要删除&quot;{outfit?.name}&quot;吗？此操作无法撤销。
-            </p>
-            <div className="flex gap-2">
-              <button
-                onClick={() => setShowDeleteConfirm(false)}
-                className="flex-1 bg-gray-300 text-gray-700 py-2 rounded-md hover:bg-gray-400"
-              >
-                取消
-              </button>
-              <button
-                onClick={handleDelete}
-                className="flex-1 bg-red-500 text-white py-2 rounded-md hover:bg-red-600"
-              >
-                删除
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
+              确认删除
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </BlurFade>
   );
 }

@@ -1,9 +1,24 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import { useRouter } from "next/navigation";
+import { useEffect, useState } from "react";
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
+import { ArrowLeft, Trash2 } from "lucide-react";
+import { toast } from "sonner";
+import { apiFetch } from "@/lib/api";
+import { Button } from "@/components/ui/button";
+import { FieldError, Input, Label, Textarea } from "@/components/ui/input";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Skeleton } from "@/components/ui/skeleton";
+import { BlurFade } from "@/components/magicui/blur-fade";
+import { cn } from "@/lib/utils";
 
 type ClothingItem = {
   id: number;
@@ -22,6 +37,11 @@ type Category = {
   name: string;
 };
 
+function normalizeDateInput(value: string | null | undefined): string {
+  if (!value) return "";
+  return value.length >= 10 ? value.slice(0, 10) : value;
+}
+
 export default function ClothingDetailPage() {
   const params = useParams();
   const router = useRouter();
@@ -29,303 +49,330 @@ export default function ClothingDetailPage() {
 
   const [item, setItem] = useState<ClothingItem | null>(null);
   const [loading, setLoading] = useState(true);
+  const [notFound, setNotFound] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState("");
-  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [showDeleteDialog, setShowDeleteDialog] = useState(false);
 
   const [name, setName] = useState("");
   const [selectedCategories, setSelectedCategories] = useState<number[]>([]);
   const [description, setDescription] = useState("");
   const [price, setPrice] = useState("");
   const [purchaseDate, setPurchaseDate] = useState("");
-
   const [categories, setCategories] = useState<Category[]>([]);
 
   useEffect(() => {
-    loadCategories();
-    loadItem();
-  }, [id]);
+    let active = true;
+    setLoading(true);
+    setNotFound(false);
 
-  const loadCategories = async () => {
-    try {
-      const response = await fetch("/api/categories");
-      const data = await response.json();
-      setCategories(data.categories || []);
-    } catch (err) {
-      console.error("Failed to load categories:", err);
-    }
-  };
+    Promise.all([apiFetch("/api/categories"), apiFetch(`/api/clothing/${id}`)])
+      .then(async ([catRes, itemRes]) => {
+        if (!active) return;
 
-  const loadItem = async () => {
-    try {
-      const response = await fetch(`/api/clothing/${id}`);
-      if (!response.ok) {
-        if (response.status === 404) {
-          setError("服装项目不存在");
-        } else {
-          setError("加载失败");
+        if (catRes.ok) {
+          const catData = await catRes.json();
+          setCategories(catData.categories || []);
         }
-        setLoading(false);
-        return;
-      }
-      const data = await response.json();
-      const clothingItem = data.item as ClothingItem;
-      setItem(clothingItem);
-      setName(clothingItem.name);
-      const initialCategories =
-        clothingItem.category_ids && clothingItem.category_ids.length > 0
-          ? clothingItem.category_ids
-          : clothingItem.category
-            ? [clothingItem.category]
-            : [];
-      setSelectedCategories(initialCategories);
-      setDescription(clothingItem.description || "");
-      setPrice(clothingItem.price ? String(clothingItem.price) : "");
-      setPurchaseDate(clothingItem.purchase_date || "");
-    } catch (err) {
-      setError("加载失败");
-    } finally {
-      setLoading(false);
-    }
-  };
+
+        if (!itemRes.ok) {
+          if (itemRes.status === 404) {
+            setNotFound(true);
+          } else {
+            toast.error("加载服装失败");
+          }
+          return;
+        }
+
+        const data = await itemRes.json();
+        const clothingItem = data.item as ClothingItem;
+        setItem(clothingItem);
+        setName(clothingItem.name);
+        const initialCategories =
+          clothingItem.category_ids && clothingItem.category_ids.length > 0
+            ? clothingItem.category_ids
+            : clothingItem.category
+              ? [clothingItem.category]
+              : [];
+        setSelectedCategories(initialCategories);
+        setDescription(clothingItem.description || "");
+        setPrice(clothingItem.price != null ? String(clothingItem.price) : "");
+        setPurchaseDate(normalizeDateInput(clothingItem.purchase_date));
+      })
+      .catch(() => {
+        if (active) toast.error("加载失败");
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [id]);
 
   const toggleCategory = (categoryId: number) => {
     setSelectedCategories((prev) =>
       prev.includes(categoryId)
-        ? prev.filter((id) => id !== categoryId)
+        ? prev.filter((cid) => cid !== categoryId)
         : [...prev, categoryId]
     );
   };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name || selectedCategories.length === 0) {
-      setError("名称和分类为必填项");
+    if (!name.trim() || selectedCategories.length === 0) {
+      toast.error("请填写名称并至少选择一个分类");
+      return;
+    }
+
+    const parsedPrice = price.trim() !== "" ? Number(price.trim()) : null;
+    if (
+      parsedPrice !== null &&
+      (!Number.isFinite(parsedPrice) || parsedPrice < 0)
+    ) {
+      toast.error("价格不能为负数");
       return;
     }
 
     setSaving(true);
-    setError("");
-
     try {
-      const body: any = {
-        name,
-        categories: selectedCategories,
-        description: description || null,
-        price: price ? parseFloat(price) : null,
-        purchase_date: purchaseDate || null,
-      };
-
-      const response = await fetch(`/api/clothing/${id}`, {
+      const response = await apiFetch(`/api/clothing/${id}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
+        body: JSON.stringify({
+          name: name.trim(),
+          categories: selectedCategories,
+          description: description.trim() || null,
+          price: parsedPrice,
+          purchase_date: purchaseDate || null,
+        }),
       });
-
+      const data = await response.json().catch(() => ({}));
       if (!response.ok) {
-        const errorData = await response.json();
-        setError(errorData.error || "保存失败");
+        toast.error(data.error || "保存失败");
         return;
       }
-
+      toast.success("已保存修改");
       router.push("/clothing");
-    } catch (err) {
-      setError("保存失败");
+    } catch {
+      toast.error("保存失败，请重试");
     } finally {
       setSaving(false);
     }
   };
 
   const handleDelete = async () => {
-    setSaving(true);
-    setError("");
-
+    setDeleting(true);
     try {
-      const response = await fetch(`/api/clothing/${id}`, {
+      const response = await apiFetch(`/api/clothing/${id}`, {
         method: "DELETE",
       });
-
+      const data = await response.json().catch(() => ({}));
       if (!response.ok) {
-        const errorData = await response.json();
-        setError(errorData.error || "删除失败");
-        setShowDeleteConfirm(false);
+        toast.error(data.error || "删除失败");
         return;
       }
-
+      toast.success("服装已删除");
       router.push("/clothing");
-    } catch (err) {
-      setError("删除失败");
+    } catch {
+      toast.error("删除失败，请重试");
     } finally {
-      setSaving(false);
-      setShowDeleteConfirm(false);
+      setDeleting(false);
+      setShowDeleteDialog(false);
     }
   };
 
   if (loading) {
     return (
-      <div className="max-w-7xl mx-auto px-4 py-6">
-        <div className="text-center py-12">加载中...</div>
+      <div className="space-y-6">
+        <Skeleton className="h-5 w-24" />
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-[320px_1fr]">
+          <Skeleton className="aspect-square w-full rounded-2xl" />
+          <Skeleton className="h-96 w-full rounded-2xl" />
+        </div>
       </div>
     );
   }
 
-  if (error && !item) {
+  if (notFound || !item) {
     return (
-      <div className="max-w-7xl mx-auto px-4 py-6">
+      <div className="space-y-4">
         <Link
           href="/clothing"
-          className="mb-4 text-blue-500 hover:text-blue-700 inline-block"
+          className="inline-flex items-center gap-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground"
         >
-          ← 返回
+          <ArrowLeft className="h-4 w-4" />
+          <span>返回衣物</span>
         </Link>
-        <div className="text-center py-12 text-red-500">{error}</div>
+        <div className="rounded-2xl border border-border bg-card p-10 text-center text-sm text-muted-foreground">
+          服装不存在或已被删除
+        </div>
       </div>
     );
   }
 
   return (
-    <div className="max-w-7xl mx-auto px-4 py-6">
-      <Link
-        href="/clothing"
-        className="mb-4 text-blue-500 hover:text-blue-700 inline-block"
-      >
-        ← 返回
-      </Link>
-      <div className="max-w-md mx-auto">
-        <h2 className="text-xl font-bold mb-4">编辑服装</h2>
+    <BlurFade className="space-y-6">
+      <div className="flex items-center justify-between gap-4">
+        <div className="space-y-1.5">
+          <Link
+            href="/clothing"
+            className="inline-flex items-center gap-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            <span>返回衣物</span>
+          </Link>
+          <h1 className="text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
+            编辑服装
+          </h1>
+        </div>
 
-        {item && (
-          <div className="mb-4">
-            <img
-              src={item.image_path}
-              alt={item.name}
-              className="w-full aspect-square object-cover rounded-md"
-            />
-          </div>
-        )}
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() => setShowDeleteDialog(true)}
+          className="text-destructive hover:border-destructive/40 hover:bg-destructive/10 hover:text-destructive"
+        >
+          <Trash2 className="h-4 w-4" />
+          <span>删除</span>
+        </Button>
+      </div>
 
-        {error && (
-          <div className="mb-4 p-3 bg-red-100 text-red-700 rounded-md">
-            {error}
-          </div>
-        )}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[320px_1fr]">
+        <div className="overflow-hidden rounded-2xl border border-border bg-muted shadow-xs">
+          <img
+            src={item.image_path}
+            alt={item.name}
+            className="aspect-square h-full w-full object-cover"
+          />
+        </div>
 
-        <form onSubmit={handleSave} className="space-y-4">
-          <div>
-            <label className="block mb-2 text-sm">名称 *</label>
-            <input
+        <form
+          onSubmit={handleSave}
+          className="space-y-5 rounded-2xl border border-border bg-card p-5 shadow-xs sm:p-6"
+        >
+          <div className="space-y-2">
+            <Label htmlFor="edit-name" required>
+              名称
+            </Label>
+            <Input
+              id="edit-name"
               type="text"
               value={name}
               onChange={(e) => setName(e.target.value)}
-              className="w-full p-3 border rounded-md"
               required
             />
           </div>
 
-          <div>
-            <label className="block mb-2 text-sm">分类 *</label>
+          <div className="space-y-2">
+            <Label required>分类</Label>
             <div className="flex flex-wrap gap-2">
-              {categories.map((cat) => (
-                <button
-                  key={cat.id}
-                  type="button"
-                  onClick={() => toggleCategory(cat.id)}
-                  className={`px-3 py-1.5 rounded-md text-sm border transition-colors ${
-                    selectedCategories.includes(cat.id)
-                      ? "bg-blue-500 text-white border-blue-500"
-                      : "bg-white text-gray-700 border-gray-300 hover:border-blue-400"
-                  }`}
-                >
-                  {cat.name}
-                </button>
-              ))}
+              {categories.map((cat) => {
+                const selected = selectedCategories.includes(cat.id);
+                return (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => toggleCategory(cat.id)}
+                    aria-pressed={selected}
+                    className={cn(
+                      "pressable inline-flex h-8 cursor-pointer items-center rounded-lg border px-3 text-xs font-medium",
+                      selected
+                        ? "border-primary bg-primary text-primary-foreground"
+                        : "border-border bg-background text-muted-foreground hover:border-foreground/30 hover:text-foreground"
+                    )}
+                  >
+                    {cat.name}
+                  </button>
+                );
+              })}
             </div>
             {selectedCategories.length === 0 && (
-              <p className="text-xs text-red-500 mt-2">至少选择一个分类</p>
+              <FieldError message="至少选择一个分类" />
             )}
           </div>
 
-          <div>
-            <label className="block mb-2 text-sm">描述</label>
-            <textarea
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div className="space-y-2">
+              <Label htmlFor="edit-price">价格（元）</Label>
+              <Input
+                id="edit-price"
+                type="number"
+                min="0"
+                step="0.01"
+                value={price}
+                onChange={(e) => setPrice(e.target.value)}
+                className="tabular-nums"
+              />
+            </div>
+
+            <div className="space-y-2">
+              <Label htmlFor="edit-date">购买日期</Label>
+              <Input
+                id="edit-date"
+                type="date"
+                value={purchaseDate}
+                onChange={(e) => setPurchaseDate(e.target.value)}
+                className="tabular-nums"
+              />
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <Label htmlFor="edit-description">描述</Label>
+            <Textarea
+              id="edit-description"
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              className="w-full p-3 border rounded-md"
               rows={3}
             />
           </div>
 
-          <div>
-            <label className="block mb-2 text-sm">价格</label>
-            <input
-              type="number"
-              step="0.01"
-              value={price}
-              onChange={(e) => setPrice(e.target.value)}
-              className="w-full p-3 border rounded-md"
-            />
-          </div>
-
-          <div>
-            <label className="block mb-2 text-sm">购买日期</label>
-            <input
-              type="date"
-              value={purchaseDate}
-              onChange={(e) => setPurchaseDate(e.target.value)}
-              className="w-full p-3 border rounded-md"
-            />
-          </div>
-
-          <div className="flex gap-2">
-            <button
+          <div className="flex items-center justify-end gap-2 pt-2">
+            <Button type="button" variant="outline" asChild>
+              <Link href="/clothing">取消</Link>
+            </Button>
+            <Button
               type="submit"
-              disabled={saving || selectedCategories.length === 0}
-              className="flex-1 bg-blue-500 text-white py-3 rounded-md hover:bg-blue-600 disabled:bg-gray-400"
+              loading={saving}
+              disabled={selectedCategories.length === 0}
             >
-              {saving ? "保存中..." : "保存"}
-            </button>
-            <Link
-              href="/clothing"
-              className="flex-1 bg-gray-300 text-gray-700 py-3 rounded-md hover:bg-gray-400 text-center inline-block pt-3"
-            >
-              取消
-            </Link>
-            <button
-              type="button"
-              onClick={() => setShowDeleteConfirm(true)}
-              disabled={saving}
-              className="flex-1 bg-red-500 text-white py-3 rounded-md hover:bg-red-600 disabled:bg-gray-400"
-            >
-              删除
-            </button>
+              保存修改
+            </Button>
           </div>
         </form>
       </div>
 
-      {showDeleteConfirm && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center">
-          <div className="bg-white rounded-lg p-6 max-w-sm w-full mx-4">
-            <h3 className="text-lg font-bold mb-4">确认删除</h3>
-            <p className="mb-6">
-              确定要删除&quot;{item?.name}&quot;吗？此操作无法撤销。
-            </p>
-            <div className="flex gap-2">
-              <button
-                onClick={() => setShowDeleteConfirm(false)}
-                className="flex-1 bg-gray-300 text-gray-700 py-2 rounded-md hover:bg-gray-400"
-              >
-                取消
-              </button>
-              <button
-                onClick={handleDelete}
-                className="flex-1 bg-red-500 text-white py-2 rounded-md hover:bg-red-600"
-              >
-                删除
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
+      <Dialog open={showDeleteDialog} onOpenChange={setShowDeleteDialog}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>确认删除服装</DialogTitle>
+            <DialogDescription>
+              确定要删除“{item.name}”吗？此操作无法撤销。
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setShowDeleteDialog(false)}
+              disabled={deleting}
+            >
+              取消
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              loading={deleting}
+              onClick={handleDelete}
+            >
+              确认删除
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </BlurFade>
   );
 }

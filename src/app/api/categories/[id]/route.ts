@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/lib/auth";
 import { getDb } from "@/lib/db";
-import { z } from "zod";
 
 export async function DELETE(
   request: NextRequest,
@@ -19,7 +18,7 @@ export async function DELETE(
     }
 
     const { id } = await params;
-    const categoryId = parseInt(id);
+    const categoryId = parseInt(id, 10);
     if (isNaN(categoryId)) {
       return NextResponse.json(
         { error: "Invalid category ID" },
@@ -75,23 +74,40 @@ export async function DELETE(
       dbType === "mariadb"
         ? "INSERT IGNORE INTO clothing_item_categories (clothing_item_id, category_id) SELECT clothing_item_id, ? FROM clothing_item_categories WHERE category_id = ?"
         : "INSERT OR IGNORE INTO clothing_item_categories (clothing_item_id, category_id) SELECT clothing_item_id, ? FROM clothing_item_categories WHERE category_id = ?";
-    const updateStmt = db.prepare(insertSql);
 
     await db.transaction(async () => {
-      await updateStmt.run([uncategorized.id, categoryId]);
+      // Reassign primary category FK BEFORE deleting category to prevent ON DELETE CASCADE from deleting clothing_items
+      const reassignPrimaryStmt = db.prepare(
+        "UPDATE clothing_items SET category = ? WHERE user_id = ? AND category = ?"
+      );
+      await reassignPrimaryStmt.run([
+        uncategorized.id,
+        session.user_id,
+        categoryId,
+      ]);
+
+      const updateJoinStmt = db.prepare(insertSql);
+      await updateJoinStmt.run([uncategorized.id, categoryId]);
+
       const deleteJoinStmt = db.prepare(
         "DELETE FROM clothing_item_categories WHERE category_id = ?"
       );
       await deleteJoinStmt.run([categoryId]);
+
       const deleteStmt = db.prepare(
         "DELETE FROM clothing_categories WHERE id = ? AND user_id = ?"
       );
       await deleteStmt.run([categoryId, session.user_id]);
     });
 
+    const affectedItems =
+      typeof itemCount?.count === "bigint"
+        ? Number(itemCount.count)
+        : Number(itemCount?.count ?? 0);
+
     return NextResponse.json({
       message: "Category deleted successfully",
-      affectedItems: itemCount.count,
+      affectedItems,
     });
   } catch (error) {
     console.error("Delete category error:", error);

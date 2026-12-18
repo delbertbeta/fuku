@@ -1,3 +1,4 @@
+import path from "path";
 import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/lib/auth";
 import { getDb, helpers } from "@/lib/db";
@@ -10,6 +11,39 @@ function parseCategoryIds(values: Array<string | number>): number[] {
     .map((value) => Number.parseInt(String(value), 10))
     .filter((value) => Number.isInteger(value) && value > 0);
   return Array.from(new Set(ids));
+}
+
+function normalizeDateOnly(value: unknown): string | null {
+  if (value == null) return null;
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime())
+      ? null
+      : value.toISOString().slice(0, 10);
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    if (/^\d{4}-\d{2}-\d{2}/.test(trimmed)) {
+      return trimmed.slice(0, 10);
+    }
+    const parsed = new Date(trimmed);
+    return Number.isNaN(parsed.getTime())
+      ? null
+      : parsed.toISOString().slice(0, 10);
+  }
+  return null;
+}
+
+function isDuplicateError(error: unknown): boolean {
+  const err = error as { code?: string; message?: string } | null;
+  const code = err?.code || "";
+  const msg = err?.message || "";
+  return (
+    code === "SQLITE_CONSTRAINT_UNIQUE" ||
+    code === "ER_DUP_ENTRY" ||
+    msg.includes("UNIQUE constraint failed") ||
+    msg.includes("Duplicate entry")
+  );
 }
 
 async function loadCategoriesForItems(
@@ -108,6 +142,7 @@ export async function GET(request: NextRequest) {
       return {
         ...item,
         price: normalizePrice(item.price),
+        purchase_date: normalizeDateOnly(item.purchase_date),
         category_name: item.primary_category_name || null,
         category_ids: ids,
         category_names: names,
@@ -137,12 +172,13 @@ export async function POST(request: NextRequest) {
     }
 
     const formData = await request.formData();
-    const image = formData.get("image") as File;
-    const name = formData.get("name") as string;
+    const image = formData.get("image") as File | null;
+    const rawName = formData.get("name") as string | null;
+    const name = rawName?.trim() || "";
     const categoryValues = formData.getAll("categories");
     const fallbackCategory = formData.get("category") as string | null;
     const description = formData.get("description") as string | null;
-    const price = formData.get("price") as string | null;
+    const priceRaw = formData.get("price") as string | null;
     const purchaseDate = formData.get("purchase_date") as string | null;
 
     const categoryIds =
@@ -157,6 +193,14 @@ export async function POST(request: NextRequest) {
         { error: "Image, name, and category are required" },
         { status: 400 }
       );
+    }
+
+    let parsedPrice: number | null = null;
+    if (priceRaw !== null && priceRaw.trim() !== "") {
+      parsedPrice = Number(priceRaw);
+      if (!Number.isFinite(parsedPrice) || parsedPrice < 0) {
+        return NextResponse.json({ error: "Invalid price" }, { status: 400 });
+      }
     }
 
     const db = getDb();
@@ -184,8 +228,16 @@ export async function POST(request: NextRequest) {
       .jpeg({ quality: 85 })
       .toBuffer();
 
-    const filename = image.name;
-    const imagePath = await uploadImage(processedBuffer, filename, image.type);
+    const baseName =
+      path.basename(image.name || "image", path.extname(image.name || "")) ||
+      "image";
+    const filename = `${baseName}.jpg`;
+    const imagePath = await uploadImage(
+      processedBuffer,
+      filename,
+      "image/jpeg"
+    );
+
     const primaryCategoryId = categoryIds[0];
     const columns = [
       "user_id",
@@ -200,10 +252,10 @@ export async function POST(request: NextRequest) {
       session.user_id,
       name,
       primaryCategoryId,
-      description || null,
+      description?.trim() || null,
       imagePath,
-      price ? parseFloat(price) : null,
-      purchaseDate || null,
+      parsedPrice,
+      normalizeDateOnly(purchaseDate),
     ];
 
     let item: any;
@@ -213,13 +265,23 @@ export async function POST(request: NextRequest) {
         ? "INSERT IGNORE INTO clothing_item_categories (clothing_item_id, category_id) VALUES (?, ?)"
         : "INSERT OR IGNORE INTO clothing_item_categories (clothing_item_id, category_id) VALUES (?, ?)";
 
-    await db.transaction(async () => {
-      item = await helpers.insertAndGet(db, "clothing_items", columns, values);
-      const insertStmt = db.prepare(joinInsertSql);
-      for (const categoryId of categoryIds) {
-        await insertStmt.run([item.id, categoryId]);
+    try {
+      await db.transaction(async () => {
+        item = await helpers.insertAndGet(db, "clothing_items", columns, values);
+        const insertStmt = db.prepare(joinInsertSql);
+        for (const categoryId of categoryIds) {
+          await insertStmt.run([item.id, categoryId]);
+        }
+      });
+    } catch (error) {
+      if (isDuplicateError(error)) {
+        return NextResponse.json(
+          { error: "已存在同名服装" },
+          { status: 409 }
+        );
       }
-    });
+      throw error;
+    }
 
     const categoriesByItem = await loadCategoriesForItems([item.id]);
     const categoryInfo = categoriesByItem.get(item.id);
@@ -229,6 +291,7 @@ export async function POST(request: NextRequest) {
         item: {
           ...item,
           price: normalizePrice(item.price),
+          purchase_date: normalizeDateOnly(item.purchase_date),
           category_name:
             categoryRows.find((row) => row.id === primaryCategoryId)?.name ||
             null,

@@ -1,9 +1,17 @@
 "use client";
 
-import { useState, useEffect, Suspense } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
+import { Plus, Shirt } from "lucide-react";
+import { toast } from "sonner";
+import { apiFetch } from "@/lib/api";
 import { normalizePrice } from "@/lib/utils/normalizePrice";
+import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
+import { SegmentedTabs, type TabItem } from "@/components/ui/tabs";
+import { BlurFade } from "@/components/magicui/blur-fade";
+import { MagicCard } from "@/components/magicui/magic-card";
 
 type ClothingItem = {
   id: number;
@@ -13,150 +21,246 @@ type ClothingItem = {
   price?: number | string | null;
   category_names?: string[];
   category_name?: string | null;
-  category?: number;
 };
 
-function ClothingContent() {
-  const [items, setItems] = useState<ClothingItem[]>([]);
-  const [categories, setCategories] = useState<any[]>([]);
-  const searchParams = useSearchParams();
-  const categoryId = searchParams.get("category");
+type Category = {
+  id: number;
+  name: string;
+  item_count?: number;
+};
 
-  const loadCategories = async () => {
-    try {
-      const response = await fetch("/api/categories");
-      const data = await response.json();
-      setCategories(data.categories || []);
-    } catch (error) {
-      console.error("Failed to load categories:", error);
-    }
-  };
+function formatPrice(price: number): string {
+  return Number.isInteger(price) ? `¥${price}` : `¥${price.toFixed(2)}`;
+}
 
-  const loadItems = async () => {
-    const url = categoryId
-      ? `/api/clothing?category=${categoryId}`
-      : "/api/clothing";
-    const response = await fetch(url);
-    const data = await response.json();
-    setItems(data.items || []);
-  };
-
-  useEffect(() => {
-    loadCategories();
-    loadItems();
-  }, [categoryId]);
-
-  const renderCategories = (item: ClothingItem) => {
-    if (item.category_names && item.category_names.length > 0) {
-      return item.category_names.map((name) => (
-        <span
-          key={`${item.id}-${name}`}
-          className="px-2 py-0.5 rounded-full bg-gray-100 text-gray-600 text-xs"
-        >
-          {name}
-        </span>
-      ));
-    }
-
-    if (item.category_name) {
-      return (
-        <span className="px-2 py-0.5 rounded-full bg-gray-100 text-gray-600 text-xs">
-          {item.category_name}
-        </span>
-      );
-    }
-
-    return null;
-  };
-
+function ClothingGridSkeleton() {
   return (
-    <div className="max-w-7xl mx-auto px-4 py-6">
-      <div className="flex justify-between items-center mb-6">
-        <h2 className="text-2xl font-bold">我的服装</h2>
-        <Link
-          href="/clothing/new"
-          className="px-4 py-2 bg-blue-500 text-white rounded-md hover:bg-blue-600 inline-block"
-        >
-          添加服装
-        </Link>
+    <div className="space-y-6">
+      <div className="flex items-center justify-between gap-4">
+        <Skeleton className="h-8 w-28" />
+        <Skeleton className="h-9 w-24 rounded-lg" />
       </div>
-
-      <div className="mb-4 flex flex-wrap gap-2">
-        <Link
-          href="/clothing"
-          className={`flex items-center px-3 py-1.5 rounded-md text-sm no-underline ${
-            !categoryId
-              ? "bg-blue-500 text-white"
-              : "bg-gray-200 hover:bg-gray-300 text-gray-700"
-          }`}
-        >
-          全部
-        </Link>
-        {categories.map((cat) => (
-          <Link
-            key={cat.id}
-            href={`/clothing?category=${cat.id}`}
-            className={`flex items-center px-3 py-1.5 rounded-md text-sm no-underline ${
-              categoryId === String(cat.id)
-                ? "bg-blue-500 text-white"
-                : "bg-gray-200 hover:bg-gray-300 text-gray-700"
-            }`}
+      <Skeleton className="h-10 w-80 max-w-full rounded-lg" />
+      <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
+        {Array.from({ length: 8 }).map((_, i) => (
+          <div
+            key={i}
+            className="overflow-hidden rounded-xl border border-border bg-card"
           >
-            {cat.name}
-          </Link>
+            <Skeleton className="aspect-square w-full rounded-none" />
+            <div className="space-y-2 p-3">
+              <Skeleton className="h-4 w-3/4" />
+              <Skeleton className="h-3.5 w-1/2" />
+            </div>
+          </div>
         ))}
       </div>
+    </div>
+  );
+}
 
-      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
-        {items.map((item) => {
-          const price = normalizePrice(item.price);
+function ClothingContent() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const categoryId = searchParams.get("category") ?? "all";
 
-          return (
-            <Link
-              key={item.id}
-              href={`/clothing/${item.id}`}
-              className="border rounded-lg overflow-hidden hover:border-blue-500 hover:shadow-lg hover:scale-105 cursor-pointer transition-all duration-200"
-            >
-              <img
-                src={item.image_path}
-                alt={item.name}
-                className="w-full aspect-square object-cover"
-              />
-              <div className="p-3">
-                <h3 className="font-medium truncate">{item.name}</h3>
-                <div className="mt-2 flex flex-wrap gap-1">
-                  {renderCategories(item)}
-                </div>
-                {item.description && (
-                  <p className="text-xs text-gray-400 mt-2 truncate">
-                    {item.description}
-                  </p>
-                )}
-                {price != null && (
-                  <p className="text-sm font-semibold text-blue-600 mt-2">
-                    ¥{price.toFixed(2)}
-                  </p>
-                )}
-              </div>
-            </Link>
-          );
-        })}
+  const [items, setItems] = useState<ClothingItem[]>([]);
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    let active = true;
+    apiFetch("/api/categories")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (active && data) {
+          setCategories(data.categories || []);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    const url =
+      categoryId !== "all"
+        ? `/api/clothing?category=${encodeURIComponent(categoryId)}`
+        : "/api/clothing";
+
+    apiFetch(url)
+      .then(async (res) => {
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || "加载失败");
+        }
+        return data;
+      })
+      .then((data) => {
+        if (active) {
+          setItems(data.items || []);
+        }
+      })
+      .catch((err) => {
+        if (active) {
+          toast.error(err instanceof Error ? err.message : "加载衣物失败");
+          setItems([]);
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [categoryId]);
+
+  const tabItems = useMemo<TabItem[]>(() => {
+    return [
+      { id: "all", label: "全部" },
+      ...categories.map((cat) => ({
+        id: String(cat.id),
+        label: cat.name,
+        badge: cat.item_count ?? undefined,
+      })),
+    ];
+  }, [categories]);
+
+  const handleCategoryChange = useCallback(
+    (nextId: string) => {
+      if (nextId === "all") {
+        router.replace("/clothing");
+      } else {
+        router.replace(`/clothing?category=${nextId}`);
+      }
+    },
+    [router]
+  );
+
+  return (
+    <BlurFade className="space-y-6">
+      <div className="flex items-center justify-between gap-4">
+        <h1 className="text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
+          衣物
+        </h1>
+        <Button asChild size="md">
+          <Link href="/clothing/new">
+            <Plus className="h-4 w-4" />
+            <span>添加服装</span>
+          </Link>
+        </Button>
       </div>
 
-      {items.length === 0 && (
-        <div className="text-center py-12 text-gray-500">
-          还没有服装，添加第一件吧！
+      {tabItems.length > 1 && (
+        <SegmentedTabs
+          items={tabItems}
+          value={categoryId}
+          onChange={handleCategoryChange}
+          layoutId="clothing-category-tab"
+        />
+      )}
+
+      {loading ? (
+        <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
+          {Array.from({ length: 8 }).map((_, i) => (
+            <div
+              key={i}
+              className="overflow-hidden rounded-xl border border-border bg-card"
+            >
+              <Skeleton className="aspect-square w-full rounded-none" />
+              <div className="space-y-2 p-3">
+                <Skeleton className="h-4 w-3/4" />
+                <Skeleton className="h-3.5 w-1/2" />
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : items.length === 0 ? (
+        <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-border bg-card/50 px-6 py-16 text-center">
+          <div className="mb-3 inline-flex h-11 w-11 items-center justify-center rounded-xl border border-border bg-secondary text-muted-foreground">
+            <Shirt className="h-5 w-5" strokeWidth={1.75} />
+          </div>
+          <p className="text-sm font-medium text-foreground">暂无衣物</p>
+          <div className="mt-4">
+            <Button asChild size="sm" variant="outline">
+              <Link href="/clothing/new">
+                <Plus className="h-3.5 w-3.5" />
+                <span>添加第一件服装</span>
+              </Link>
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
+          {items.map((item) => {
+            const price = normalizePrice(item.price);
+            const names =
+              item.category_names && item.category_names.length > 0
+                ? item.category_names
+                : item.category_name
+                  ? [item.category_name]
+                  : [];
+
+            return (
+              <MagicCard key={item.id}>
+                <Link
+                  href={`/clothing/${item.id}`}
+                  className="flex h-full flex-col focus-visible:outline-none"
+                >
+                  <div className="aspect-square w-full overflow-hidden bg-muted">
+                    <img
+                      src={item.image_path}
+                      alt={item.name}
+                      loading="lazy"
+                      className="h-full w-full object-cover transition-transform duration-300 ease-[var(--ease-out)] group-hover:scale-[1.03]"
+                    />
+                  </div>
+                  <div className="flex flex-1 flex-col gap-1.5 p-3">
+                    <div className="flex items-start justify-between gap-2">
+                      <h2 className="truncate text-sm font-medium text-foreground">
+                        {item.name}
+                      </h2>
+                      {price !== null && (
+                        <span className="shrink-0 font-mono text-xs font-medium text-foreground tabular-nums">
+                          {formatPrice(price)}
+                        </span>
+                      )}
+                    </div>
+                    {names.length > 0 && (
+                      <div className="flex flex-wrap gap-1">
+                        {names.map((name) => (
+                          <span
+                            key={`${item.id}-${name}`}
+                            className="rounded-md bg-secondary px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground"
+                          >
+                            {name}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    {item.description && (
+                      <p className="mt-auto truncate pt-0.5 text-xs text-muted-foreground">
+                        {item.description}
+                      </p>
+                    )}
+                  </div>
+                </Link>
+              </MagicCard>
+            );
+          })}
         </div>
       )}
-    </div>
+    </BlurFade>
   );
 }
 
 export default function ClothingPage() {
   return (
-    <Suspense
-      fallback={<div className="max-w-7xl mx-auto px-4 py-6">加载中...</div>}
-    >
+    <Suspense fallback={<ClothingGridSkeleton />}>
       <ClothingContent />
     </Suspense>
   );

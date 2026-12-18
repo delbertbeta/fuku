@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
   createPkceChallenge,
+  getAppOrigin,
   getOidcConfig,
   getOidcDiscovery,
   OIDC_STATE_COOKIE_KEY,
@@ -54,7 +55,7 @@ export async function GET(request: NextRequest) {
   } catch (error) {
     console.error("OIDC login error:", error);
     return NextResponse.redirect(
-      new URL("/login?error=oidc_init_failed", request.url)
+      new URL("/login?error=oidc_init_failed", getAppOrigin(request))
     );
   }
 }

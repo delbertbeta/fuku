@@ -1,4 +1,5 @@
 import crypto from "crypto";
+export { getAppOrigin } from "./origin";
 
 export const OIDC_STATE_COOKIE_KEY = "fuku_oidc_state";
 export const STATE_MAX_AGE_SECONDS = 60 * 5;
@@ -165,7 +166,8 @@ export function sanitizeRedirectTo(raw: string | null | undefined): string {
     !trimmed.startsWith("/") ||
     trimmed.startsWith("//") ||
     trimmed.includes("\\") ||
-    trimmed.startsWith("/login")
+    trimmed.startsWith("/login") ||
+    trimmed.startsWith("/api/auth")
   ) {
     return "/";
   }

@@ -6,6 +6,7 @@ import {
 } from "@/lib/auth";
 import {
   exchangeCodeForUserInfo,
+  getAppOrigin,
   getOidcConfig,
   OIDC_STATE_COOKIE_KEY,
   sanitizeRedirectTo,
@@ -25,11 +26,10 @@ export async function GET(request: NextRequest) {
     return res;
   };
 
-  let appOrigin = request.nextUrl.origin;
+  const appOrigin = getAppOrigin(request);
 
   try {
     const cfg = getOidcConfig();
-    appOrigin = new URL(cfg.redirectUri).origin;
 
     const error = request.nextUrl.searchParams.get("error");
     const code = request.nextUrl.searchParams.get("code");

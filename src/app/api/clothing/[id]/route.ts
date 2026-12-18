@@ -1,19 +1,50 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/lib/auth";
 import { getDb, helpers } from "@/lib/db";
-import { uploadImage } from "@/lib/storage";
 import { normalizePrice } from "@/lib/utils/normalizePrice";
 import { z } from "zod";
-import sharp from "sharp";
 
 const clothingSchema = z.object({
   name: z.string().min(1).optional(),
   category: z.coerce.number().int().positive().optional(),
   categories: z.array(z.number().int().positive()).min(1).optional(),
   description: z.string().nullable().optional(),
-  price: z.number().positive().nullable().optional(),
+  price: z.number().nonnegative().nullable().optional(),
   purchase_date: z.string().nullable().optional(),
 });
+
+function normalizeDateOnly(value: unknown): string | null {
+  if (value == null) return null;
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime())
+      ? null
+      : value.toISOString().slice(0, 10);
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    if (/^\d{4}-\d{2}-\d{2}/.test(trimmed)) {
+      return trimmed.slice(0, 10);
+    }
+    const parsed = new Date(trimmed);
+    return Number.isNaN(parsed.getTime())
+      ? null
+      : parsed.toISOString().slice(0, 10);
+  }
+  return null;
+}
+
+function isDuplicateError(error: unknown): boolean {
+  const err = error as { code?: string; message?: string } | null;
+  const code = err?.code || "";
+  const msg = err?.message || "";
+  return (
+    code === "SQLITE_CONSTRAINT_UNIQUE" ||
+    code === "ER_DUP_ENTRY" ||
+    msg.includes("UNIQUE constraint failed") ||
+    msg.includes("Duplicate entry")
+  );
+}
 
 function normalizeCategoryIds(
   categories?: number[],
@@ -64,7 +95,7 @@ export async function GET(
     }
 
     const { id } = await params;
-    const idNum = parseInt(id);
+    const idNum = parseInt(id, 10);
     if (isNaN(idNum)) {
       return NextResponse.json({ error: "Invalid ID" }, { status: 400 });
     }
@@ -96,6 +127,7 @@ export async function GET(
       item: {
         ...item,
         price: normalizePrice(item.price),
+        purchase_date: normalizeDateOnly(item.purchase_date),
         category_name: item.primary_category_name || null,
         category_ids: categoryIds,
         category_names: categoryNames,
@@ -126,7 +158,7 @@ export async function PUT(
     }
 
     const { id } = await params;
-    const idNum = parseInt(id);
+    const idNum = parseInt(id, 10);
     if (isNaN(idNum)) {
       return NextResponse.json({ error: "Invalid ID" }, { status: 400 });
     }
@@ -147,7 +179,13 @@ export async function PUT(
     Object.entries(result.data).forEach(([key, value]) => {
       if (value !== undefined && key !== "categories") {
         updates.push(`${key} = ?`);
-        values.push(value);
+        if (key === "purchase_date") {
+          values.push(normalizeDateOnly(value));
+        } else if (key === "name" && typeof value === "string") {
+          values.push(value.trim());
+        } else {
+          values.push(value);
+        }
       }
     });
 
@@ -183,57 +221,66 @@ export async function PUT(
 
     if (updates.length > 0) {
       updates.push(`updated_at = ${helpers.getNowFunction()}`);
-      values.push(idNum, session.user_id);
     }
 
     let item: any;
-    await db.transaction(async () => {
-      if (updates.length > 0) {
-        item = await helpers.updateAndGet(
-          db,
-          "clothing_items",
-          updates,
-          values,
-          ["id = ?", "user_id = ?"],
-          [idNum, session.user_id]
-        );
-      } else {
-        const stmt = db.prepare(
-          "SELECT * FROM clothing_items WHERE id = ? AND user_id = ?"
-        );
-        item = await stmt.get([idNum, session.user_id]);
-      }
-
-      if (!item) {
-        return;
-      }
-
-      if (categoryIds.length > 0) {
-        const deleteStmt = db.prepare(
-          "DELETE FROM clothing_item_categories WHERE clothing_item_id = ?"
-        );
-        await deleteStmt.run([idNum]);
-
-        const dbType = process.env.DATABASE_TYPE || "sqlite";
-        const insertSql =
-          dbType === "mariadb"
-            ? "INSERT IGNORE INTO clothing_item_categories (clothing_item_id, category_id) VALUES (?, ?)"
-            : "INSERT OR IGNORE INTO clothing_item_categories (clothing_item_id, category_id) VALUES (?, ?)";
-        const insertStmt = db.prepare(insertSql);
-        for (const categoryId of categoryIds) {
-          await insertStmt.run([idNum, categoryId]);
-        }
-
-        const primaryCategoryId = categoryIds[0];
-        if (item.category !== primaryCategoryId) {
-          const updateStmt = db.prepare(
-            `UPDATE clothing_items SET category = ?, updated_at = ${helpers.getNowFunction()} WHERE id = ? AND user_id = ?`
+    try {
+      await db.transaction(async () => {
+        if (updates.length > 0) {
+          item = await helpers.updateAndGet(
+            db,
+            "clothing_items",
+            updates,
+            values,
+            ["id = ?", "user_id = ?"],
+            [idNum, session.user_id]
           );
-          await updateStmt.run([primaryCategoryId, idNum, session.user_id]);
-          item.category = primaryCategoryId;
+        } else {
+          const stmt = db.prepare(
+            "SELECT * FROM clothing_items WHERE id = ? AND user_id = ?"
+          );
+          item = await stmt.get([idNum, session.user_id]);
         }
+
+        if (!item) {
+          return;
+        }
+
+        if (categoryIds.length > 0) {
+          const deleteStmt = db.prepare(
+            "DELETE FROM clothing_item_categories WHERE clothing_item_id = ?"
+          );
+          await deleteStmt.run([idNum]);
+
+          const dbType = process.env.DATABASE_TYPE || "sqlite";
+          const insertSql =
+            dbType === "mariadb"
+              ? "INSERT IGNORE INTO clothing_item_categories (clothing_item_id, category_id) VALUES (?, ?)"
+              : "INSERT OR IGNORE INTO clothing_item_categories (clothing_item_id, category_id) VALUES (?, ?)";
+          const insertStmt = db.prepare(insertSql);
+          for (const categoryId of categoryIds) {
+            await insertStmt.run([idNum, categoryId]);
+          }
+
+          const primaryCategoryId = categoryIds[0];
+          if (item.category !== primaryCategoryId) {
+            const updateStmt = db.prepare(
+              `UPDATE clothing_items SET category = ?, updated_at = ${helpers.getNowFunction()} WHERE id = ? AND user_id = ?`
+            );
+            await updateStmt.run([primaryCategoryId, idNum, session.user_id]);
+            item.category = primaryCategoryId;
+          }
+        }
+      });
+    } catch (error) {
+      if (isDuplicateError(error)) {
+        return NextResponse.json(
+          { error: "已存在同名服装" },
+          { status: 409 }
+        );
       }
-    });
+      throw error;
+    }
 
     if (!item) {
       return NextResponse.json({ error: "Not found" }, { status: 404 });
@@ -245,6 +292,7 @@ export async function PUT(
       item: {
         ...item,
         price: normalizePrice(item.price),
+        purchase_date: normalizeDateOnly(item.purchase_date),
         category_ids: categories.ids,
         category_names: categories.names,
       },
@@ -274,7 +322,7 @@ export async function DELETE(
     }
 
     const { id } = await params;
-    const idNum = parseInt(id);
+    const idNum = parseInt(id, 10);
     if (isNaN(idNum)) {
       return NextResponse.json({ error: "Invalid ID" }, { status: 400 });
     }

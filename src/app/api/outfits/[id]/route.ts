@@ -7,7 +7,7 @@ import { z } from "zod";
 const outfitSchema = z.object({
   name: z.string().min(1).optional(),
   description: z.string().nullable().optional(),
-  clothing_ids: z.array(z.number()).optional(),
+  clothing_ids: z.array(z.number().int().positive()).optional(),
 });
 
 async function loadCategoriesForItems(
@@ -56,7 +56,7 @@ export async function GET(
     }
 
     const { id } = await params;
-    const idNum = parseInt(id);
+    const idNum = parseInt(id, 10);
     if (isNaN(idNum)) {
       return NextResponse.json({ error: "Invalid ID" }, { status: 400 });
     }
@@ -85,8 +85,13 @@ export async function GET(
 
     (outfit as any).clothing_items = clothingItems.map((item) => {
       const categoryInfo = categoriesByItem.get(item.id);
-      const ids = categoryInfo?.ids ?? [];
-      const names = categoryInfo?.names ?? [];
+      const ids = categoryInfo?.ids ?? (item.category ? [item.category] : []);
+      const names =
+        categoryInfo?.names && categoryInfo.names.length > 0
+          ? categoryInfo.names
+          : item.primary_category_name
+            ? [item.primary_category_name]
+            : [];
       return {
         ...item,
         price: normalizePrice(item.price),
@@ -122,7 +127,7 @@ export async function PUT(
     }
 
     const { id } = await params;
-    const idNum = parseInt(id);
+    const idNum = parseInt(id, 10);
     if (isNaN(idNum)) {
       return NextResponse.json({ error: "Invalid ID" }, { status: 400 });
     }
@@ -137,78 +142,84 @@ export async function PUT(
     }
 
     const db = getDb();
+
+    // Always verify outfit ownership before modifying anything (including outfit_items)
+    const existingStmt = db.prepare(
+      "SELECT * FROM outfits WHERE id = ? AND user_id = ?"
+    );
+    const existing = await existingStmt.get([idNum, session.user_id]);
+    if (!existing) {
+      return NextResponse.json({ error: "Not found" }, { status: 404 });
+    }
+
     const updates: string[] = [];
     const values: any[] = [];
-    const { clothing_ids } = result.data;
+    const clothingIds =
+      result.data.clothing_ids !== undefined
+        ? Array.from(new Set(result.data.clothing_ids))
+        : undefined;
 
     Object.entries(result.data).forEach(([key, value]) => {
       if (value !== undefined && key !== "clothing_ids") {
         updates.push(`${key} = ?`);
-        values.push(value);
+        values.push(key === "name" && typeof value === "string" ? value.trim() : value);
       }
     });
 
-    if (updates.length > 0) {
-      updates.push(`updated_at = ${helpers.getNowFunction()}`);
-      values.push(idNum, session.user_id);
+    if (updates.length === 0 && clothingIds === undefined) {
+      return NextResponse.json({ error: "No fields to update" }, { status: 400 });
+    }
 
-      const outfit = await helpers.updateAndGet(
-        db,
-        "outfits",
-        updates,
-        values,
-        ["id = ?", "user_id = ?"],
-        [idNum, session.user_id]
+    if (clothingIds !== undefined && clothingIds.length > 0) {
+      const placeholders = clothingIds.map(() => "?").join(", ");
+      const ownedStmt = db.prepare(
+        `SELECT id FROM clothing_items WHERE user_id = ? AND id IN (${placeholders})`
       );
+      const ownedRows = (await ownedStmt.all([
+        session.user_id,
+        ...clothingIds,
+      ])) as any[];
 
-      if (!outfit) {
-        return NextResponse.json({ error: "Not found" }, { status: 404 });
+      if (ownedRows.length !== clothingIds.length) {
+        return NextResponse.json(
+          { error: "Invalid clothing item" },
+          { status: 400 }
+        );
+      }
+    }
+
+    let outfit: any = existing;
+    await db.transaction(async () => {
+      if (updates.length > 0) {
+        updates.push(`updated_at = ${helpers.getNowFunction()}`);
+        outfit = await helpers.updateAndGet(
+          db,
+          "outfits",
+          updates,
+          values,
+          ["id = ?", "user_id = ?"],
+          [idNum, session.user_id]
+        );
       }
 
-      if (clothing_ids !== undefined) {
+      if (clothingIds !== undefined) {
         const deleteStmt = db.prepare(
           "DELETE FROM outfit_items WHERE outfit_id = ?"
         );
         await deleteStmt.run([idNum]);
 
-        if (clothing_ids.length > 0) {
-          await db.transaction(async () => {
-            const insertStmt = db.prepare(
-              "INSERT INTO outfit_items (outfit_id, clothing_id) VALUES (?, ?)"
-            );
-            for (const clothingId of clothing_ids) {
-              await insertStmt.run([idNum, clothingId]);
-            }
-          });
-        }
-      }
-
-      return NextResponse.json({ outfit });
-    }
-
-    if (clothing_ids !== undefined) {
-      const deleteStmt = db.prepare(
-        "DELETE FROM outfit_items WHERE outfit_id = ?"
-      );
-      await deleteStmt.run([idNum]);
-
-      if (clothing_ids.length > 0) {
-        await db.transaction(async () => {
+        if (clothingIds.length > 0) {
           const insertStmt = db.prepare(
             "INSERT INTO outfit_items (outfit_id, clothing_id) VALUES (?, ?)"
           );
-          for (const clothingId of clothing_ids) {
+          for (const clothingId of clothingIds) {
             await insertStmt.run([idNum, clothingId]);
           }
-        });
+        }
       }
+    });
 
-      const stmt = db.prepare("SELECT * FROM outfits WHERE id = ?");
-      const outfit = await stmt.get([idNum]);
-      return NextResponse.json({ outfit });
-    }
-
-    return NextResponse.json({ error: "No fields to update" }, { status: 400 });
+    return NextResponse.json({ outfit });
   } catch (error) {
     console.error("Update outfit error:", error);
     return NextResponse.json(
@@ -234,7 +245,7 @@ export async function DELETE(
     }
 
     const { id } = await params;
-    const idNum = parseInt(id);
+    const idNum = parseInt(id, 10);
     if (isNaN(idNum)) {
       return NextResponse.json({ error: "Invalid ID" }, { status: 400 });
     }

@@ -1,4 +1,8 @@
-import Link from "next/link";
+import { redirect } from "next/navigation";
+import { AlertCircle, CheckCircle2, LogIn } from "lucide-react";
+import { sanitizeRedirectTo } from "@/lib/auth/oidc";
+import { BrandMark } from "@/components/ui/brand-mark";
+import { buttonVariants } from "@/components/ui/button";
 
 const ERROR_MESSAGES: Record<string, string> = {
   oidc_init_failed: "无法初始化 SSO 登录，请检查服务配置后重试。",
@@ -8,46 +12,64 @@ const ERROR_MESSAGES: Record<string, string> = {
 };
 
 interface LoginPageProps {
-  searchParams: Promise<{ error?: string; redirect_to?: string }>;
+  searchParams: Promise<{
+    error?: string;
+    logged_out?: string;
+    redirect_to?: string;
+  }>;
 }
 
 export default async function LoginPage({ searchParams }: LoginPageProps) {
   const params = await searchParams;
+  const redirectTo = sanitizeRedirectTo(params.redirect_to);
+  const loginHref =
+    redirectTo && redirectTo !== "/"
+      ? `/api/auth/login?redirect_to=${encodeURIComponent(redirectTo)}`
+      : "/api/auth/login";
+
+  if (!params.error && !params.logged_out) {
+    redirect(loginHref);
+  }
+
   const errorMessage = params.error
     ? ERROR_MESSAGES[params.error] || "登录失败，请重试。"
     : null;
-
-  const loginHref = params.redirect_to
-    ? `/api/auth/login?redirect_to=${encodeURIComponent(params.redirect_to)}`
-    : "/api/auth/login";
+  const isLoggedOut = Boolean(params.logged_out) && !errorMessage;
 
   return (
-    <main className="min-h-screen flex items-center justify-center bg-neutral-50 px-4">
-      <div className="w-full max-w-sm rounded-xl border border-neutral-200 bg-white p-8 shadow-sm">
-        <div className="mb-6 text-center">
-          <h1 className="text-xl font-semibold tracking-tight text-neutral-900">
-            Fuku
+    <main className="flex min-h-dvh items-center justify-center bg-sidebar px-4 py-12">
+      <div className="w-full max-w-sm rounded-2xl border border-border bg-card p-6 shadow-xs sm:p-7">
+        <div className="mb-6 flex flex-col items-center text-center">
+          <BrandMark size="md" />
+          <h1 className="mt-4 text-lg font-semibold tracking-tight text-foreground">
+            {isLoggedOut ? "已退出登录" : "登录未完成"}
           </h1>
-          <p className="mt-1.5 text-sm text-neutral-500">
-            使用统一账号继续管理衣橱与穿搭
-          </p>
         </div>
 
         {errorMessage && (
           <div
             role="alert"
-            className="mb-4 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-700"
+            className="mb-5 flex items-start gap-2.5 rounded-lg border border-destructive/25 bg-destructive/8 px-3.5 py-2.5 text-sm text-destructive"
           >
-            {errorMessage}
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>{errorMessage}</span>
           </div>
         )}
 
-        <Link
+        {isLoggedOut && (
+          <div className="mb-5 flex items-center gap-2.5 rounded-lg border border-border bg-secondary/60 px-3.5 py-2.5 text-sm text-muted-foreground">
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-success" />
+            <span>您的会话已安全结束。</span>
+          </div>
+        )}
+
+        <a
           href={loginHref}
-          className="flex w-full items-center justify-center rounded-lg bg-neutral-900 px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-neutral-800 active:scale-[0.99]"
+          className={buttonVariants({ size: "lg", className: "w-full" })}
         >
-          使用 SSO 登录
-        </Link>
+          <LogIn className="h-4 w-4" />
+          <span>使用 SSO 登录</span>
+        </a>
       </div>
     </main>
   );

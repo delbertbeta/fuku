@@ -1,16 +1,29 @@
 import type { IDatabaseAdapter } from "./adapter/base";
 
-export function initializeSchema(db: IDatabaseAdapter): void {
-  const dbType = process.env.DATABASE_TYPE || "sqlite";
+const initPromises = new WeakMap<IDatabaseAdapter, Promise<void>>();
 
+export function initializeSchema(db: IDatabaseAdapter): Promise<void> {
+  const existing = initPromises.get(db);
+  if (existing) {
+    return existing;
+  }
+
+  const dbType = process.env.DATABASE_TYPE || "sqlite";
   const schema = getSchema(dbType);
 
-  db.exec(schema).then(async () => {
+  const promise = (async () => {
+    await db.exec(schema);
     await migrateUsersSsoSub(db, dbType);
     await migrateCategories(db);
     await migrateCategoryToId(db, dbType);
     await migrateClothingCategoryJoin(db, dbType);
+  })().catch((error) => {
+    initPromises.delete(db);
+    throw error;
   });
+
+  initPromises.set(db, promise);
+  return promise;
 }
 
 function getSchema(dbType: string): string {

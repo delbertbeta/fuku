@@ -1,126 +1,193 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { Layers, Plus } from "lucide-react";
+import { toast } from "sonner";
+import { apiFetch } from "@/lib/api";
 import { normalizePrice } from "@/lib/utils/normalizePrice";
+import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
+import { BlurFade } from "@/components/magicui/blur-fade";
+import { MagicCard } from "@/components/magicui/magic-card";
+
+type OutfitClothingItem = {
+  id: number;
+  name: string;
+  image_path: string;
+  price?: number | string | null;
+  category_name?: string | null;
+  category_names?: string[];
+};
+
+type Outfit = {
+  id: number;
+  name: string;
+  description?: string | null;
+  clothing_items?: OutfitClothingItem[];
+};
+
+function formatPrice(price: number): string {
+  return Number.isInteger(price) ? `¥${price}` : `¥${price.toFixed(2)}`;
+}
 
 export default function OutfitsPage() {
-  const [outfits, setOutfits] = useState<any[]>([]);
-  const [clothingItems, setClothingItems] = useState<any[]>([]);
-  const [selectedClothing, setSelectedClothing] = useState<number[]>([]);
-  const router = useRouter();
-
-  const loadData = async () => {
-    const [outfitsRes, clothingRes] = await Promise.all([
-      fetch("/api/outfits"),
-      fetch("/api/clothing"),
-    ]);
-    const outfitsData = await outfitsRes.json();
-    const clothingData = await clothingRes.json();
-    setOutfits(outfitsData.outfits || []);
-    setClothingItems(clothingData.items || []);
-  };
+  const [outfits, setOutfits] = useState<Outfit[]>([]);
+  const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    loadData();
+    let active = true;
+    apiFetch("/api/outfits")
+      .then(async (res) => {
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "加载穿搭失败");
+        return data;
+      })
+      .then((data) => {
+        if (active) setOutfits(data.outfits || []);
+      })
+      .catch((err) => {
+        if (active) {
+          toast.error(err instanceof Error ? err.message : "加载穿搭失败");
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
   }, []);
 
-  const handleCreateOutfit = async () => {
-    const response = await fetch("/api/outfits", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        name: `Outfit ${outfits.length + 1}`,
-        clothing_ids: selectedClothing,
-      }),
-    });
-    if (response.ok) {
-      setSelectedClothing([]);
-      router.push("/outfits");
-      loadData();
-    }
-  };
-
-  const renderCategories = (item: any) => {
-    if (item.category_names && item.category_names.length > 0) {
-      return item.category_names.map((name: string) => (
-        <span
-          key={`${item.id}-${name}`}
-          className="px-2 py-0.5 rounded-full bg-gray-100 text-gray-600 text-xs"
-        >
-          {name}
-        </span>
-      ));
-    }
-
-    if (item.category_name) {
-      return (
-        <span className="px-2 py-0.5 rounded-full bg-gray-100 text-gray-600 text-xs">
-          {item.category_name}
-        </span>
-      );
-    }
-
-    return null;
-  };
-
   return (
-    <div className="max-w-7xl mx-auto px-4 py-6">
-      <div className="flex justify-between items-center mb-6">
-        <h2 className="text-2xl font-bold">我的穿搭</h2>
-        <Link
-          href="/outfits/new"
-          className="px-4 py-2 bg-blue-500 text-white rounded-md hover:bg-blue-600 inline-block"
-        >
-          创建穿搭
-        </Link>
-      </div>
-
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-        {outfits.map((outfit) => (
-          <Link
-            key={outfit.id}
-            href={`/outfits/${outfit.id}`}
-            className="border rounded-lg p-4 hover:border-blue-500 hover:shadow-lg cursor-pointer transition-all duration-200"
-          >
-            <h3 className="font-bold text-lg mb-2">{outfit.name}</h3>
-            {outfit.description && (
-              <p className="text-gray-500 mb-3">{outfit.description}</p>
-            )}
-            <div className="grid grid-cols-2 gap-2">
-              {outfit.clothing_items?.map((item: any) => {
-                const price = normalizePrice(item.price);
-
-                return (
-                  <div key={item.id} className="text-center">
-                    <img
-                      src={item.image_path}
-                      alt={item.name}
-                      className="w-full aspect-square object-cover rounded-md"
-                    />
-                    <p className="text-xs mt-1 truncate">{item.name}</p>
-                    <div className="flex flex-wrap gap-1 justify-center mt-1">
-                      {renderCategories(item)}
-                    </div>
-                    {price != null && (
-                      <p className="text-xs font-semibold text-blue-600">
-                        ¥{price.toFixed(2)}
-                      </p>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
+    <BlurFade className="space-y-6">
+      <div className="flex items-center justify-between gap-4">
+        <h1 className="text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
+          穿搭
+        </h1>
+        <Button asChild size="md">
+          <Link href="/outfits/new">
+            <Plus className="h-4 w-4" />
+            <span>创建穿搭</span>
           </Link>
-        ))}
+        </Button>
       </div>
 
-      {outfits.length === 0 && (
-        <div className="text-center py-12 text-gray-500">
-          还没有穿搭，创建第一个吧！
+      {loading ? (
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          {Array.from({ length: 4 }).map((_, i) => (
+            <div
+              key={i}
+              className="space-y-3 rounded-xl border border-border bg-card p-4"
+            >
+              <Skeleton className="h-5 w-1/3" />
+              <div className="grid grid-cols-3 gap-2">
+                <Skeleton className="aspect-square w-full" />
+                <Skeleton className="aspect-square w-full" />
+                <Skeleton className="aspect-square w-full" />
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : outfits.length === 0 ? (
+        <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-border bg-card/50 px-6 py-16 text-center">
+          <div className="mb-3 inline-flex h-11 w-11 items-center justify-center rounded-xl border border-border bg-secondary text-muted-foreground">
+            <Layers className="h-5 w-5" strokeWidth={1.75} />
+          </div>
+          <p className="text-sm font-medium text-foreground">暂无穿搭</p>
+          <div className="mt-4">
+            <Button asChild size="sm" variant="outline">
+              <Link href="/outfits/new">
+                <Plus className="h-3.5 w-3.5" />
+                <span>创建第一套穿搭</span>
+              </Link>
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          {outfits.map((outfit) => {
+            const items = outfit.clothing_items ?? [];
+            return (
+              <MagicCard key={outfit.id}>
+                <Link
+                  href={`/outfits/${outfit.id}`}
+                  className="flex h-full flex-col gap-3 p-4 focus-visible:outline-none"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <h2 className="truncate text-base font-semibold tracking-tight text-foreground">
+                        {outfit.name}
+                      </h2>
+                      {outfit.description && (
+                        <p className="mt-0.5 truncate text-xs text-muted-foreground">
+                          {outfit.description}
+                        </p>
+                      )}
+                    </div>
+                    <span className="shrink-0 rounded-md bg-secondary px-2 py-0.5 text-xs font-medium text-muted-foreground tabular-nums">
+                      {items.length} 件
+                    </span>
+                  </div>
+
+                  {items.length > 0 && (
+                    <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+                      {items.map((item) => {
+                        const price = normalizePrice(item.price);
+                        const names =
+                          item.category_names && item.category_names.length > 0
+                            ? item.category_names
+                            : item.category_name
+                              ? [item.category_name]
+                              : [];
+
+                        return (
+                          <div
+                            key={item.id}
+                            className="overflow-hidden rounded-lg border border-border/70 bg-background"
+                          >
+                            <div className="aspect-square overflow-hidden bg-muted">
+                              <img
+                                src={item.image_path}
+                                alt={item.name}
+                                loading="lazy"
+                                className="h-full w-full object-cover"
+                              />
+                            </div>
+                            <div className="space-y-1 p-2">
+                              <p className="truncate text-xs font-medium text-foreground">
+                                {item.name}
+                              </p>
+                              <div className="flex items-center justify-between gap-1">
+                                <div className="flex min-w-0 flex-wrap gap-1">
+                                  {names.slice(0, 2).map((name) => (
+                                    <span
+                                      key={`${item.id}-${name}`}
+                                      className="truncate rounded bg-secondary px-1 py-0.5 text-[10px] text-muted-foreground"
+                                    >
+                                      {name}
+                                    </span>
+                                  ))}
+                                </div>
+                                {price !== null && (
+                                  <span className="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">
+                                    {formatPrice(price)}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </Link>
+              </MagicCard>
+            );
+          })}
         </div>
       )}
-    </div>
+    </BlurFade>
   );
 }
